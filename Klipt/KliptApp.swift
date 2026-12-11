@@ -25,6 +25,7 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var dragMonitor: DragMonitor!
     private var statusItem: NSStatusItem?
     private var updateTimer: Timer?
+    private var updateMenuItem: NSMenuItem?
     private var flashTimer: Timer?
     private var expirationTimer: Timer?
     private var activityToken: NSObjectProtocol?
@@ -39,6 +40,11 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Verification is a refusal path, so it has to be exercised
         // deliberately — nothing about a normal launch would reveal a check
         // that silently stopped refusing.
+        if CommandLine.arguments.contains("--menu-shot") {
+            MenuShot.start()
+            return
+        }
+
         if CommandLine.arguments.contains("--cache-status") {
             CloudKitCacheStatus.report()
             exit(0)
@@ -83,12 +89,6 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         screenshotService.start()
         // Silent unless something is actually available, and at most once
         // a day — a launch should never wait on the network.
-        // Don't steal focus with a modal offer while the tray is up — the
-        // panel dismisses when it loses key, so the alert would destroy what
-        // the user was in the middle of doing.
-        UpdateCoordinator.shared.shouldDefer = { [weak self] in
-            self?.kliptPanel?.isVisible ?? false
-        }
         UpdateCoordinator.shared.checkIfDue()
         // Ask again every hour. The 24-hour rule inside still decides whether
         // anything happens, so this is one request a day — the tick only reads
@@ -158,7 +158,14 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         menu.addItem(NSMenuItem(title: "Show Klipt", action: #selector(showKlipt), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ","))
-        menu.addItem(NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: ""))
+        let update = NSMenuItem(title: "Check for Updates…", action: #selector(checkForUpdates), keyEquivalent: "")
+        menu.addItem(update)
+        updateMenuItem = update
+        MainActor.assumeIsolated {
+            UpdateCoordinator.shared.onStateChange = { [weak self] in
+                MainActor.assumeIsolated { self?.refreshUpdateMenuItem() }
+            }
+        }
         menu.addItem(NSMenuItem.separator())
         menu.addItem(NSMenuItem(title: "Quit Klipt", action: #selector(quitApp), keyEquivalent: "q"))
         menu.delegate = self
@@ -176,6 +183,24 @@ class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// would leave the icon shouting at someone who has already heard.
     func menuWillOpen(_ menu: NSMenu) {
         ArrivalIndicator.shared.trayOpened()
+    }
+
+    /// Says "Check for Updates…" until one is found, then offers it by name
+    /// with a New badge.
+    ///
+    /// This is where a background discovery surfaces now. It used to arrive as
+    /// a modal alert out of nowhere, which is intrusive for something nobody
+    /// asked about at that moment — the menu waits to be looked at instead.
+    @MainActor
+    private func refreshUpdateMenuItem() {
+        guard let item = updateMenuItem else { return }
+        UpdateMenuItem.configure(item, target: self,
+                                 check: #selector(checkForUpdates),
+                                 install: #selector(installUpdate))
+    }
+
+    @objc func installUpdate() {
+        MainActor.assumeIsolated { UpdateCoordinator.shared.installAvailable() }
     }
 
     @objc func checkForUpdates() {

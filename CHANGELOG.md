@@ -2,6 +2,16 @@
 
 All notable changes to Klipt. Newest first.
 
+## [1.10.0] — 2026-12-10
+
+### Changed
+- Updates now show up in the menu bar instead of interrupting you. When Klipt
+  finds a new version, the menu item becomes "Update to x.y.z…" with a New
+  badge, and waits until you look. It no longer puts an alert in front of you
+  for something you did not ask about.
+- Checking from the menu still answers immediately, since a button that does
+  nothing visible reads as broken.
+
 ## [1.9.9] — 2026-11-10
 
 ### Fixed

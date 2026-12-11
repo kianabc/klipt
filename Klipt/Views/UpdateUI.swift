@@ -123,10 +123,25 @@ final class UpdateCoordinator {
     private init() {}
 
     private var busy = false
-    /// Set by the app: true when showing a modal offer would interrupt
-    /// something. Checked at the moment of offering, not of checking.
-    var shouldDefer: (() -> Bool)?
-    private var retryTimer: Timer?
+
+    /// What the menu bar should be showing. The menu is the only place a
+    /// background discovery surfaces now — see run(userInitiated:).
+    private(set) var available: AvailableUpdate? { didSet { onStateChange?() } }
+    private(set) var isChecking = false { didSet { onStateChange?() } }
+    private(set) var isInstalling = false { didSet { onStateChange?() } }
+    var onStateChange: (() -> Void)?
+
+    /// Only for --menu-shot: put the coordinator in a state the camera can see
+    /// without contacting GitHub.
+    func simulateForShot(available update: AvailableUpdate?) {
+        available = update
+    }
+
+    /// Install the update the menu is offering.
+    func installAvailable() {
+        guard let update = available, !isInstalling else { return }
+        Task { await install(update) }
+    }
 
     /// Launch path. Silent unless something is actually available, so a normal
     /// start never shows anything.
@@ -146,6 +161,9 @@ final class UpdateCoordinator {
         busy = true
         defer { busy = false }
 
+        isChecking = true
+        defer { isChecking = false }
+
         do {
             NSLog("Klipt update check: looking")
             let update = try await UpdateChecker().check()
@@ -155,18 +173,20 @@ final class UpdateCoordinator {
             UpdatePreference.lastChecked = Date()
             guard let update else {
                 NSLog("Klipt update check: up to date on \(currentVersion)")
+                available = nil
                 if userInitiated { inform("Klipt is up to date.", "You're on \(currentVersion).") }
                 return
             }
             NSLog("Klipt update available: \(update.version)")
+            // The menu bar now carries this, so a background discovery no
+            // longer interrupts anything: the item turns into "Update to
+            // x.y.z…" and waits to be noticed. A modal alert arriving
+            // unannounced is the thing that made this intrusive.
+            available = update
 
-            // A background offer waits for a better moment; one the user asked
-            // for is shown regardless, since they are already looking at us.
-            if !userInitiated, shouldDefer?() == true {
-                NSLog("Klipt update: deferring the offer, the tray is open")
-                scheduleRetry()
-                return
-            }
+            // A check the user asked for still answers, because a button that
+            // does nothing visible reads as broken.
+            guard userInitiated else { return }
             guard UpdateOfferAlert.ask(version: "\(update.version)",
                                        notes: update.releaseNotes) else { return }
             await install(update)
@@ -178,16 +198,9 @@ final class UpdateCoordinator {
         }
     }
 
-    /// Try again shortly rather than waiting for the next hourly tick: the
-    /// tray is usually only open for a few seconds.
-    private func scheduleRetry() {
-        retryTimer?.invalidate()
-        retryTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { _ in
-            MainActor.assumeIsolated { UpdateCoordinator.shared.checkIfDue() }
-        }
-    }
-
     private func install(_ update: AvailableUpdate) async {
+        isInstalling = true
+        defer { isInstalling = false }
         let progress = UpdateProgressWindow(version: "\(update.version)")
         progress.show(UpdateProgress("Starting…"))
         do {
@@ -228,5 +241,40 @@ final class UpdateCoordinator {
         alert.addButton(withTitle: "OK")
         NSApp.activate(ignoringOtherApps: true)
         alert.runModal()
+    }
+}
+
+/// The one place the update menu item's four states are decided, so the app and
+/// the picture of it cannot drift apart.
+@MainActor
+enum UpdateMenuItem {
+    static func configure(_ item: NSMenuItem,
+                          target: AnyObject?,
+                          check: Selector,
+                          install: Selector,
+                          coordinator: UpdateCoordinator = .shared) {
+        if coordinator.isInstalling {
+            item.title = "Updating…"
+            item.action = nil
+            item.badge = nil
+            return
+        }
+        if let available = coordinator.available {
+            item.title = "Update to \(available.version)…"
+            item.action = install
+            item.target = target
+            item.badge = NSMenuItemBadge(string: "New")
+            return
+        }
+        if coordinator.isChecking {
+            item.title = "Checking for Updates…"
+            item.action = nil
+            item.badge = nil
+            return
+        }
+        item.title = "Check for Updates…"
+        item.action = check
+        item.target = target
+        item.badge = nil
     }
 }
